@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Prompt Builder — транскрипты</title>
+  <style>
+    :root { --gap: 12px; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; background:#0b0d12; color:#e9ecf1; }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 24px; }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    .sub { margin: 0 0 18px; opacity: .85; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: #121826; border: 1px solid #1f2a44; border-radius: 14px; padding: 14px; }
+    label { display:block; font-size: 12px; opacity:.9; margin: 0 0 6px; }
+    select, input, textarea, button {
+      width: 100%; box-sizing: border-box;
+      border-radius: 12px; border: 1px solid #2b3a5f;
+      background: #0f1422; color: #e9ecf1;
+      padding: 10px 12px; font-size: 14px;
+      outline: none;
+    }
+    textarea { min-height: 220px; resize: vertical; line-height: 1.35; }
+    .row { display:flex; gap: var(--gap); }
+    .row > * { flex: 1; }
+    .btns { display:flex; gap: var(--gap); flex-wrap: wrap; }
+    button { width: auto; cursor: pointer; border-color:#3a5085; }
+    button.primary { background:#1a2a52; }
+    button:active { transform: translateY(1px); }
+    .hint { font-size: 12px; opacity: .8; margin-top: 8px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+    .small { font-size: 12px; opacity:.8; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Prompt Builder для транскриптов</h1>
+    <p class="sub small">MVP без API: генерируешь промпт → копируешь в ChatGPT → получаешь результат.</p>
+
+    <div class="grid">
+      <div class="card">
+        <div class="row">
+          <div>
+            <label>Шаблон</label>
+            <select id="template">
+              <option value="steps">Только прикладные шаги (без воды)</option>
+              <option value="critique">Критика обучения (что оставить / убрать)</option>
+              <option value="summary">Короткий конспект + чеклист действий</option>
+            </select>
+          </div>
+          <div>
+            <label>Язык вывода</label>
+            <select id="lang">
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="height: var(--gap)"></div>
+
+        <label>Контекст (1–2 строки): чему посвящено обучение / какая цель</label>
+        <input id="context" placeholder="Напр: YouTube-обучение по вайб-кодингу. Цель: собрать MVP без бюджета." />
+
+        <div style="height: var(--gap)"></div>
+
+        <label>Ограничения (через точку):</label>
+        <input id="constraints" placeholder="0 ₽ бюджет. Нулевое знание кода. Только ChatGPT Plus и бесплатные инструменты." />
+
+        <div style="height: var(--gap)"></div>
+
+        <label>Транскрипт (вставь сюда)</label>
+        <textarea id="transcript" placeholder="Вставь текст транскрипта..."></textarea>
+
+        <div class="hint">
+          Совет: если транскрипт огромный — режь на части по 10–20k символов и прогоняй блоками.
+        </div>
+      </div>
+
+      <div class="card">
+        <label>Сгенерированный промпт (готов к копированию)</label>
+        <textarea id="output" class="mono" readonly placeholder="Нажми «Сгенерировать промпт»..."></textarea>
+
+        <div class="btns" style="margin-top: 10px;">
+          <button class="primary" id="gen" type="button">Сгенерировать промпт</button>
+          <button id="copy" type="button">Копировать</button>
+          <button id="save" type="button">Сохранить настройки</button>
+          <button id="reset" type="button">Сброс</button>
+        </div>
+
+        <div id="msg" class="hint"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  // ===== helpers
+  const $ = (id) => document.getElementById(id);
+  const safeMsg = (t) => {
+    const el = $('msg');
+    if (!el) return;
+    el.textContent = t;
+    window.clearTimeout(safeMsg._t);
+    safeMsg._t = window.setTimeout(() => { el.textContent = ''; }, 1800);
+  };
+
+  // ===== safe storage (StackBlitz preview can restrict localStorage)
+  const Storage = (() => {
+    const key = 'pb_state_v1';
+    let mem = {};
+    const canLS = () => {
+      try {
+        const t = '__t__';
+        window.localStorage.setItem(t, '1');
+        window.localStorage.removeItem(t);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const hasLS = canLS();
+
+    return {
+      get() {
+        if (hasLS) {
+          try {
+            return JSON.parse(window.localStorage.getItem(key) || '{}');
+          } catch {
+            return {};
+          }
+        }
+        return mem;
+      },
+      set(obj) {
+        if (hasLS) {
+          try {
+            window.localStorage.setItem(key, JSON.stringify(obj));
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        mem = obj;
+        return true;
+      },
+      clear() {
+        if (hasLS) {
+          try {
+            window.localStorage.removeItem(key);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        mem = {};
+        return true;
+      }
+    };
+  })();
+
+  // ===== prompt templates
+  const templates = {
+    steps: ({lang, context, constraints, transcript}) => {
+      if (lang === 'en') {
+        return `ROLE: You are a senior pragmatic builder. Remove all fluff.
+TASK: From the transcript, output ONLY actionable steps to replicate the workflow.
+CONTEXT: ${context}
+CONSTRAINTS: ${constraints}
+
+OUTPUT FORMAT (strict):
+1) Tooling (free-first) — bullet list with purpose
+2) Step-by-step plan — numbered, each step starts with a verb
+3) Common pitfalls — bullets (only if mentioned or clearly implied by the transcript)
+4) "Do today" mini-sprint — 60–180 minutes plan
+
+TRANSCRIPT:
+${transcript}`.trim();
+      }
+      return `РОЛЬ: Ты прагматичный билд-эксперт. Убирай всю воду.
+ЗАДАЧА: По транскрипту выдай ТОЛЬКО прикладные шаги, чтобы повторить workflow.
+КОНТЕКСТ: ${context}
+ОГРАНИЧЕНИЯ: ${constraints}
+
+ФОРМАТ ВЫВОДА (строго):
+1) Инструменты (free-first) — список: чем пользоваться и зачем
+2) Пошаговый план — нумерованный, каждый шаг начинается с глагола
+3) Типовые ошибки — пункты (только если есть в тексте или явно следуют)
+4) Мини-спринт “сделать сегодня” — план на 60–180 минут
+
+ТРАНСКРИПТ:
+${transcript}`.trim();
+    },
+
+    critique: ({lang, context, constraints, transcript}) => {
+      if (lang === 'en') {
+        return `ROLE: You are a critical but fair reviewer.
+TASK: Critique the teaching content for a true beginner and propose simplifications.
+CONTEXT: ${context}
+CONSTRAINTS: ${constraints}
+
+OUTPUT FORMAT:
+A) What is solid and should be kept (max 7 bullets)
+B) What is overkill / risky for beginners (max 10 bullets)
+C) A simplified "free-first" path (max 10 steps)
+D) One MVP we can ship today with zero budget (describe scope + acceptance criteria)
+
+TRANSCRIPT:
+${transcript}`.trim();
+      }
+      return `РОЛЬ: Ты критичный, но справедливый ревьюер.
+ЗАДАЧА: Разнеси/оцените обучение глазами новичка и предложи упрощения.
+КОНТЕКСТ: ${context}
+ОГРАНИЧЕНИЯ: ${constraints}
+
+ФОРМАТ ВЫВОДА:
+A) Что реально сильное и стоит оставить (до 7 пунктов)
+B) Что перегружает/опасно для новичка (до 10 пунктов)
+C) Упрощённый путь “free-first” (до 10 шагов)
+D) Одна MVP, которую можно сделать сегодня без бюджета (скоуп + критерии готовности)
+
+ТРАНСКРИПТ:
+${transcript}`.trim();
+    },
+
+    summary: ({lang, context, constraints, transcript}) => {
+      if (lang === 'en') {
+        return `ROLE: You are an editor focused on usefulness.
+TASK: Produce a concise summary plus a checklist to execute.
+CONTEXT: ${context}
+CONSTRAINTS: ${constraints}
+
+OUTPUT FORMAT:
+1) Core idea in 3 sentences
+2) Checklist (10–20 items) — concrete actions
+3) Minimal tool stack (free-first)
+4) If I had only 2 hours: exact sequence of actions
+
+TRANSCRIPT:
+${transcript}`.trim();
+      }
+      return `РОЛЬ: Ты редактор, который режет всё до полезного.
+ЗАДАЧА: Сделай короткий конспект + чеклист, чтобы это можно было выполнить.
+КОНТЕКСТ: ${context}
+ОГРАНИЧЕНИЯ: ${constraints}
+
+ФОРМАТ ВЫВОДА:
+1) Суть в 3 предложениях
+2) Чеклист (10–20 пунктов) — только конкретные действия
+3) Минимальный стек инструментов (free-first)
+4) “Если у меня 2 часа”: точная последовательность действий
+
+ТРАНСКРИПТ:
+${transcript}`.trim();
+    }
+  };
+
+  // ===== actions
+  function load() {
+    const s = Storage.get();
+    if (s.template) $('template').value = s.template;
+    if (s.lang) $('lang').value = s.lang;
+    if (s.context) $('context').value = s.context;
+    if (s.constraints) $('constraints').value = s.constraints;
+  }
+
+  function save() {
+    const state = {
+      template: $('template').value,
+      lang: $('lang').value,
+      context: $('context').value,
+      constraints: $('constraints').value
+    };
+    const ok = Storage.set(state);
+    safeMsg(ok ? 'Сохранено.' : 'Не удалось сохранить (ограничение окружения).');
+  }
+
+  function resetAll() {
+    Storage.clear();
+    $('template').value = 'steps';
+    $('lang').value = 'ru';
+    $('context').value = '';
+    $('constraints').value = '';
+    $('transcript').value = '';
+    $('output').value = '';
+    safeMsg('Сброшено.');
+  }
+
+  function generate() {
+    const templateKey = $('template').value;
+    const lang = $('lang').value;
+    const context = ($('context').value || '').trim() || '—';
+    const constraints = ($('constraints').value || '').trim() || '—';
+    const transcript = ($('transcript').value || '').trim();
+
+    if (!transcript) {
+      safeMsg('Вставь транскрипт.');
+      return;
+    }
+
+    $('output').value = templates[templateKey]({lang, context, constraints, transcript});
+    safeMsg('Промпт готов.');
+  }
+
+  async function copyOut() {
+    const out = $('output');
+    const text = out.value;
+    if (!text) return safeMsg('Сначала сгенерируй промпт.');
+
+    // 1) modern clipboard
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return safeMsg('Скопировано.');
+      }
+    } catch {}
+
+    // 2) fallback: select + execCommand (часто работает в iframe)
+    try {
+      out.focus();
+      out.select();
+      const ok = document.execCommand('copy');
+      safeMsg(ok ? 'Скопировано.' : 'Не удалось скопировать. Скопируй вручную.');
+    } catch {
+      safeMsg('Не удалось скопировать. Скопируй вручную.');
+    }
+  }
+
+  // ===== wire up
+  $('gen').addEventListener('click', generate);
+  $('save').addEventListener('click', save);
+  $('reset').addEventListener('click', resetAll);
+  $('copy').addEventListener('click', copyOut);
+
+  load();
+</script>
+</body>
+</html>
